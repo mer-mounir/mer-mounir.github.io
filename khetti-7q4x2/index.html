@@ -239,7 +239,8 @@ p{margin:0}
     <h2>نسخة احتياطية</h2>
     <p class="muted">تقدمك يتحفظ في هذا الهاتف. حمّل نسخة و حطها في درايف، و ارجعها في أي هاتف جديد.</p>
     <div class="btns">
-      <button class="btn" type="button" id="exportBtn">تصدير النسخة</button>
+      <button class="btn" type="button" id="shareBtn">حفظ في درايف</button>
+      <button class="btn" type="button" id="exportBtn">تحميل النسخة</button>
       <label class="btn" for="importFile">استيراد نسخة</label>
       <input type="file" id="importFile" accept="application/json,.json" hidden>
     </div>
@@ -435,6 +436,17 @@ p{margin:0}
             try{ localStorage.setItem('plan30v2', JSON.stringify({checks:state, eps:eps, t:stamp})); }catch(e){}
             applyAll(); setSync('متزامن مع حسابك');
           } else { persist(); }
+          if(typeof ref.onSnapshot === 'function'){
+            ref.onSnapshot(function(sn){
+              var d = sn && (typeof sn.data === 'function' ? sn.data() : sn);
+              if(sn && sn.exists === false) d = null;
+              if(d && d.checks && (d.t||0) > stamp){
+                state = d.checks; if(typeof d.eps === 'number') eps = d.eps; stamp = d.t || 0;
+                try{ localStorage.setItem('plan30v2', JSON.stringify({checks:state, eps:eps, t:stamp})); }catch(e){}
+                applyAll(); setSync('تحدّث الآن من جهاز آخر');
+              }
+            });
+          }
         });
       });
     }).catch(function(){ setSync('محفوظ في هذا الجهاز'); });
@@ -621,6 +633,16 @@ p{margin:0}
       setTimeout(function(){ URL.revokeObjectURL(a.href); }, 2000);
       bmsg.textContent = 'تحملت النسخة. حطها في درايف.';
     }catch(e){ bmsg.textContent = 'ما تحملتش النسخة. جرب مرة أخرى.'; }
+  });
+  document.getElementById('shareBtn').addEventListener('click',function(){
+    try{
+      var file = new File([JSON.stringify({checks:state, eps:eps, t:Date.now()})], 'khetti-backup.json', {type:'application/json'});
+      if(navigator.canShare && navigator.canShare({files:[file]})){
+        navigator.share({files:[file], title:'نسخة خطتي'}).then(function(){ bmsg.textContent = 'تم. تأكد أنك اخترت درايف.'; }, function(){});
+        return;
+      }
+    }catch(e){}
+    document.getElementById('exportBtn').click();
   });
   document.getElementById('importFile').addEventListener('change',function(ev){
     var f = ev.target.files && ev.target.files[0]; if(!f) return;
