@@ -175,6 +175,12 @@ p{margin:0}
 @media (prefers-reduced-motion: reduce){
   *{transition:none !important;animation:none !important}
 }
+.field{font:inherit;width:100%;padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);box-shadow:var(--shadow-press);direction:ltr;text-align:left}
+.field:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+details.steps{background:var(--bg);border-radius:12px;padding:10px 14px;box-shadow:var(--shadow-press)}
+details.steps summary{cursor:pointer;font-weight:700}
+details.steps ol{margin:8px 0 0;padding-inline-start:20px;display:flex;flex-direction:column;gap:6px;font-size:.93rem}
+details.steps code{direction:ltr;unicode-bidi:embed;background:var(--surface);padding:0 6px;border-radius:6px;font-size:.85rem}
 </style>
 </head>
 <body>
@@ -233,6 +239,31 @@ p{margin:0}
       <li>بلوك واحد كامل أحسن من خمسة بالنص. الهاتف بعيد و حاجة وحدة في الشاشة.</li>
       <li>فكرة جديدة وقت البلوك؟ تكتبها في ورقة و ترجع لها نهار السبت. و رقد قبل 2:00.</li>
     </ul>
+  </section>
+
+  <section class="panel" id="drivePanel">
+    <h2>مزامنة درايف</h2>
+    <p class="muted">تتحفظ كل تعديلاتك في ملف مخفي في درايف تاعك، و تتزامن بين كل هواتفك. لازم تعمل Client ID مرة وحدة.</p>
+    <div id="driveSetup" style="display:flex;flex-direction:column;gap:10px">
+      <input class="field" id="cidInput" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="xxxx.apps.googleusercontent.com" aria-label="Client ID">
+      <div class="btns"><button class="btn" type="button" id="driveLink">ربط درايف</button></div>
+    </div>
+    <div class="btns" id="driveRow" hidden>
+      <button class="btn" type="button" id="driveNow">زامن الآن</button>
+      <button class="btn" type="button" id="driveUnlink">فك الربط</button>
+    </div>
+    <p class="muted" id="driveMsg" style="font-size:.9rem" role="status"></p>
+    <details class="steps">
+      <summary>كيفاه نجيب الـ Client ID</summary>
+      <ol>
+        <li>افتح <code>console.cloud.google.com</code> بنفس إيميلك، و ادير مشروع جديد.</li>
+        <li>APIs &amp; Services ثم Library: فعّل <code>Google Drive API</code>.</li>
+        <li>Google Auth Platform (أو OAuth consent screen): النوع External، و في Audience زيد إيميلك في Test users.</li>
+        <li>Clients (أو Credentials) ثم Create client ثم Web application.</li>
+        <li>في Authorized JavaScript origins حط بالضبط: <code>https://mer-mounir.github.io</code></li>
+        <li>انسخ الـ Client ID و الصقو هنا، و اضغط ربط.</li>
+      </ol>
+    </details>
   </section>
 
   <section class="panel">
@@ -413,6 +444,7 @@ p{margin:0}
     stamp = Date.now();
     var payload = {checks:state, eps:eps, t:stamp};
     try{ localStorage.setItem('plan30v2', JSON.stringify(payload)); }catch(e){}
+    if(window.__driveHook) window.__driveHook();
     if(remote){
       clearTimeout(saveTimer);
       saveTimer = setTimeout(function(){
@@ -634,6 +666,149 @@ p{margin:0}
       bmsg.textContent = 'تحملت النسخة. حطها في درايف.';
     }catch(e){ bmsg.textContent = 'ما تحملتش النسخة. جرب مرة أخرى.'; }
   });
+  /* Google Drive sync (hidden appDataFolder file): same file on every device, newest change wins */
+  var DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+  var drv = {cid:'', linked:false, token:null, exp:0, client:null, pending:null, fileId:'', timer:null, busy:false, needAuth:false, tapArmed:false, last:null};
+  try{ drv.cid = localStorage.getItem('khetti_cid')||''; drv.linked = localStorage.getItem('khetti_linked')==='1'; drv.fileId = localStorage.getItem('khetti_fid')||''; }catch(e){}
+  var dMsg = document.getElementById('driveMsg');
+  function two(n){ return (n<10?'0':'')+n; }
+  function hasToken(){ return !!drv.token && Date.now() < drv.exp - 60000; }
+  function localPayload(){ return {checks:state, eps:eps, t:stamp}; }
+  function applyRemote(d){
+    state = d.checks; if(typeof d.eps === 'number') eps = d.eps; stamp = d.t || 0;
+    try{ localStorage.setItem('plan30v2', JSON.stringify({checks:state, eps:eps, t:stamp})); }catch(e){}
+    applyAll();
+  }
+  function driveUi(){
+    document.getElementById('cidInput').value = drv.cid;
+    document.getElementById('driveSetup').hidden = drv.linked;
+    document.getElementById('driveRow').hidden = !drv.linked;
+  }
+  function armTap(){
+    if(drv.tapArmed) return; drv.tapArmed = true;
+    var h = function(){ drv.tapArmed = false; document.removeEventListener('pointerdown', h, true); drv.needAuth = false; syncNow(true); };
+    document.addEventListener('pointerdown', h, true);
+  }
+  function driveStatus(kind, e){
+    if(kind === 'ok'){
+      drv.needAuth = false;
+      dMsg.textContent = 'متزامن مع درايف · آخر مرة '+two(drv.last.getHours())+':'+two(drv.last.getMinutes());
+      setSync('متزامن مع درايف'); return;
+    }
+    var t = (e && e.message) || '';
+    if(/auth|popup|access_denied|interaction|immediate|consent/i.test(t)){
+      drv.needAuth = true; dMsg.textContent = 'المس أي حاجة في الصفحة، أو اضغط "زامن الآن" باش يتجدد الإذن.'; armTap();
+    } else if(t === 'offline' || /Failed to fetch|NetworkError/i.test(t)){
+      dMsg.textContent = 'ما كاينش إنترنت. يتزامن لما يرجع.';
+    } else if(t === 'http403'){
+      dMsg.textContent = 'Drive API ما هيش مفعّلة في مشروعك، أو إيميلك ما هوش في Test users.';
+    } else if(t === 'http400' || t === 'http401'){
+      dMsg.textContent = 'الـ Client ID ما يخدمش. تأكد منو و من الـ origin.';
+    } else { dMsg.textContent = 'ما تزامنش ('+t+'). جرب "زامن الآن".'; }
+  }
+  function loadGIS(){
+    return new Promise(function(res, rej){
+      if(window.google && google.accounts && google.accounts.oauth2) return res();
+      var sc = document.createElement('script'); sc.src = 'https://accounts.google.com/gsi/client'; sc.async = true;
+      sc.onload = function(){ res(); }; sc.onerror = function(){ rej(new Error('offline')); };
+      document.head.appendChild(sc);
+    });
+  }
+  function getToken(first){
+    return new Promise(function(res, rej){
+      if(hasToken()) return res(drv.token);
+      loadGIS().then(function(){
+        if(!drv.client){
+          drv.client = google.accounts.oauth2.initTokenClient({
+            client_id: drv.cid, scope: DRIVE_SCOPE,
+            callback: function(r){
+              var p = drv.pending; drv.pending = null;
+              if(r && r.access_token){ drv.token = r.access_token; drv.exp = Date.now() + (r.expires_in||3600)*1000; if(p) p.res(drv.token); }
+              else if(p){ p.rej(new Error((r && r.error) || 'auth')); }
+            },
+            error_callback: function(er){ var p = drv.pending; drv.pending = null; if(p) p.rej(new Error('popup '+((er && er.type)||''))); }
+          });
+        }
+        drv.pending = {res:res, rej:rej};
+        drv.client.requestAccessToken({prompt: first ? 'consent' : ''});
+      }, rej);
+    });
+  }
+  function dfetch(url, opt){
+    return getToken(false).then(function(t){
+      opt = opt || {}; opt.headers = Object.assign({Authorization:'Bearer '+t}, opt.headers || {});
+      return fetch(url, opt);
+    }).then(function(r){
+      if(r.status === 401){ drv.token = null; throw new Error('auth'); }
+      if(!r.ok) throw new Error('http'+r.status);
+      return r;
+    });
+  }
+  function findFile(){
+    if(drv.fileId) return Promise.resolve(drv.fileId);
+    return dfetch('https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q='+encodeURIComponent("name='khetti.json'")+'&fields=files(id)')
+      .then(function(r){ return r.json(); }).then(function(j){
+        var f = j.files && j.files[0];
+        if(f){ drv.fileId = f.id; try{ localStorage.setItem('khetti_fid', f.id); }catch(e){} return f.id; }
+        return '';
+      });
+  }
+  function readRemote(id){ return dfetch('https://www.googleapis.com/drive/v3/files/'+id+'?alt=media').then(function(r){ return r.json(); }); }
+  function createRemote(payload){
+    var bd = 'khetti'+Date.now();
+    var body = '--'+bd+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify({name:'khetti.json', parents:['appDataFolder']})+'\r\n--'+bd+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify(payload)+'\r\n--'+bd+'--';
+    return dfetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {method:'POST', headers:{'Content-Type':'multipart/related; boundary='+bd}, body:body})
+      .then(function(r){ return r.json(); }).then(function(j){ drv.fileId = j.id; try{ localStorage.setItem('khetti_fid', j.id); }catch(e){} });
+  }
+  function updateRemote(id, payload){
+    return dfetch('https://www.googleapis.com/upload/drive/v3/files/'+id+'?uploadType=media', {method:'PATCH', headers:{'Content-Type':'application/json; charset=UTF-8'}, body:JSON.stringify(payload)});
+  }
+  function syncNow(viaTap){
+    if(!drv.linked || drv.busy) return Promise.resolve();
+    if(drv.needAuth && !viaTap) return Promise.resolve();
+    drv.busy = true; dMsg.textContent = 'يتزامن...';
+    return findFile().then(function(id){
+      if(!id){ return createRemote(localPayload()); }
+      return readRemote(id).then(function(d){
+        if(d && d.checks && (d.t||0) > stamp){ applyRemote(d); }
+        else if(!d || !d.checks || (d.t||0) < stamp){ return updateRemote(id, localPayload()); }
+      }).catch(function(e){
+        if(e && e.message === 'http404'){ drv.fileId = ''; try{ localStorage.removeItem('khetti_fid'); }catch(x){} }
+        throw e;
+      });
+    }).then(function(){ drv.last = new Date(); driveStatus('ok'); })
+      .catch(function(e){ driveStatus('err', e); })
+      .then(function(){ drv.busy = false; });
+  }
+  window.__driveHook = function(){ if(!drv.linked) return; clearTimeout(drv.timer); drv.timer = setTimeout(function(){ syncNow(false); }, 800); };
+
+  document.getElementById('driveLink').addEventListener('click',function(){
+    var v = document.getElementById('cidInput').value.trim();
+    if(!/\.apps\.googleusercontent\.com$/.test(v)){ dMsg.textContent = 'الـ Client ID لازم ينتهي بـ apps.googleusercontent.com'; return; }
+    drv.cid = v; drv.client = null; drv.token = null; drv.fileId = '';
+    try{ localStorage.setItem('khetti_cid', v); localStorage.removeItem('khetti_fid'); }catch(e){}
+    dMsg.textContent = 'يتفتح إذن Google...';
+    getToken(true).then(function(){
+      drv.linked = true; try{ localStorage.setItem('khetti_linked','1'); }catch(e){}
+      driveUi(); return syncNow(true);
+    }).catch(function(e){ driveStatus('err', e); });
+  });
+  document.getElementById('driveNow').addEventListener('click',function(){ drv.needAuth = false; syncNow(true); });
+  document.getElementById('driveUnlink').addEventListener('click',function(){
+    try{ if(drv.token && window.google && google.accounts && google.accounts.oauth2){ google.accounts.oauth2.revoke(drv.token, function(){}); } }catch(e){}
+    drv.linked = false; drv.token = null; drv.client = null; drv.fileId = '';
+    try{ localStorage.removeItem('khetti_linked'); localStorage.removeItem('khetti_fid'); }catch(e){}
+    driveUi(); dMsg.textContent = 'تفكّ الربط. بياناتك تبقى في هاتفك و في ملف درايف.'; setSync('محفوظ في هذا الجهاز');
+  });
+  setInterval(function(){
+    if(document.visibilityState !== 'visible' || !drv.linked) return;
+    if(hasToken()) syncNow(false); else { drv.needAuth = true; armTap(); }
+  }, 20000);
+  document.addEventListener('visibilitychange', function(){ if(document.visibilityState === 'visible' && drv.linked && hasToken()) syncNow(false); });
+  window.addEventListener('online', function(){ if(drv.linked && hasToken()) syncNow(false); });
+  driveUi();
+  if(drv.linked){ drv.needAuth = true; dMsg.textContent = 'المس أي حاجة في الصفحة باش يتزامن مع درايف.'; armTap(); }
+
   document.getElementById('shareBtn').addEventListener('click',function(){
     try{
       var file = new File([JSON.stringify({checks:state, eps:eps, t:Date.now()})], 'khetti-backup.json', {type:'application/json'});
